@@ -1,0 +1,15 @@
+{
+    "name": "Passenger",
+    "description": "While the dom rides along (bindra_PassengerFaction) the cart driver idle the script plays becomes the vanilla horse rider idle, so the dom sits astride the horse.",
+    "priority": 1900030001,
+    "conditions": [
+        {
+            "condition": "IsInFaction",
+            "requiredVersion": "1.0.0.0",
+            "Faction": {
+                "pluginName": "BindingRideAlong.esp",
+                "formID": "800"
+            }
+        }
+    ]
+}
