@@ -45,6 +45,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		case SKSE::MessagingInterface::kPostLoadGame:
 			RideAlong::OnGameLoaded();
 			break;
+		case SKSE::MessagingInterface::kSaveGame:
+			RideAlong::OnSaving();
+			break;
 		default:
 			break;
 		}

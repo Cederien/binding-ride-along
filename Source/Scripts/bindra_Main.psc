@@ -5,7 +5,8 @@ face down beneath, steers; otherwise the dom sits behind the player. BindingRide
 dom on the horse; the OAR submod BindingRideAlong/Passenger (bindra_PassengerFaction) turns the cart
 driver idle the dom plays into the horse rider idle.
 Settings (StorageUtil, global): bindra_enabled (1), bindra_facedown_fwd / _up (seat in the saddle),
-bindra_behind_fwd / _up (seat behind the player).}
+bindra_behind_fwd / _up (seat behind the player), bindra_dismount_on_load (1: a save made while
+riding loads with the player dismounted).}
 
 Actor property PlayerRef auto
 Faction property bindra_PassengerFaction auto
@@ -24,6 +25,7 @@ Actor rideHorse
 bool seated
 bool busy
 bool rideFaceDown
+bool pendingDismount
 
 event OnInit()
     Setup()
@@ -44,11 +46,17 @@ function Setup()
     RegisterForAnimationEvent(PlayerRef, "tailHorseDismount")
     Log("setup - dll " + bindra_Native.GetVersion() + ", seated " + seated + ", mounted " + PlayerRef.IsOnMount())
     if seated
-        if PlayerRef.IsOnMount() && rideDom && rideHorse && !rideDom.IsDead()
-            Seat(rideDom, rideHorse) ;the pin is not kept in the save
-            RegisterForSingleUpdate(CHECK_INTERVAL)
+        Release() ;the pin is not kept in the save: the dom starts on foot beside the horse
+    endif
+    if PlayerRef.IsOnMount() && StorageUtil.GetIntValue(none, "bindra_dismount_on_load", 1) == 1
+        ;a save made in the saddle loads with broken rider/horse physics (vanilla bug: you slide or
+        ;fly off; the fix mods only soften it) - start on foot, mounting again rides normally
+        if PlayerRef.Dismount()
+            Log("loaded while mounted - player dismounted")
         else
-            Release()
+            Log("loaded while mounted - dismount refused, retrying")
+            pendingDismount = true
+            RegisterForSingleUpdate(1.0)
         endif
     endif
 endfunction
@@ -67,6 +75,15 @@ endevent
 ;while riding: catch a ride that ended without a dismount event (thrown off, killed) and a dom
 ;that has to fight
 event OnUpdate()
+    if pendingDismount
+        pendingDismount = false
+        if PlayerRef.IsOnMount()
+            Log("dismount retry: " + PlayerRef.Dismount())
+        endif
+        if !seated
+            return
+        endif
+    endif
     if !seated
         return
     endif
@@ -128,6 +145,11 @@ function Board()
 
     Actor dom = StorageUtil.GetFormValue(none, "bindc_dom") as Actor
     if !horse || !CanBoard(dom)
+        busy = false
+        return
+    endif
+    if !horse.Is3DLoaded()
+        Log("horse " + horse + " not loaded - " + dom.GetDisplayName() + " stays on foot")
         busy = false
         return
     endif

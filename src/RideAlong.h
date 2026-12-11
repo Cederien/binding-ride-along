@@ -21,4 +21,7 @@ namespace RideAlong
 	// save/load lifecycle
 	void ClearAll();
 	void OnGameLoaded();
+	// kSaveGame (sent before the save is written): put each passenger beside the horse, so the save
+	// never holds her inside the horse; the next frame's pin puts her back in the seat
+	void OnSaving();
 }

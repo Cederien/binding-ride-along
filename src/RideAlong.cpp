@@ -22,6 +22,8 @@ namespace RideAlong
 		};
 
 		constexpr float kFallbackSaddleHeight = 118.0f;
+		constexpr float kMaxAttachDistance = 4096.0f;  // the script boards within 2048
+		constexpr float kSaveSideOffset = 110.0f;      // right of the horse, where she is stored in a save
 
 		constexpr std::uint32_t kHorseFlags =
 			static_cast<std::uint32_t>(RE::CHARACTER_FLAGS::kNotPushable);
@@ -32,6 +34,26 @@ namespace RideAlong
 		thread_local bool g_inPin{ false };
 		std::thread::id   g_mainThread{};
 		std::atomic<int>  g_passengerUpdating{ 0 };  // pinned passengers inside their own Update right now
+		std::uint32_t     g_frame{ 0 };              // late-pin frame counter (main thread only)
+		constexpr std::uint32_t kWorldCheckEvery = 10;  // frames between "back in the Havok world?" checks
+		std::atomic<int>  g_relockLogs{ 0 };         // re-detach log lines written (capped)
+		constexpr int     kMaxRelockLogs = 40;
+
+		void LogRelock(const char* a_why, RE::Actor* a_actor)
+		{
+			if (g_relockLogs.fetch_add(1, std::memory_order_relaxed) < kMaxRelockLogs) {
+				logger::info("{}: {} ({:08X}) controller back in the world - detached again", a_why, a_actor->GetName(), a_actor->GetFormID());
+			}
+		}
+
+		// Is the actor's character controller in the Havok world (i.e. can it push things)?
+		// Proxy controllers only (NPCs on foot); anything else counts as "don't know" = false.
+		bool ControllerInWorld(RE::Actor* a_actor)
+		{
+			auto* cc = a_actor ? a_actor->GetCharController() : nullptr;
+			auto* proxyCtrl = cc ? skyrim_cast<RE::bhkCharProxyController*>(cc) : nullptr;
+			return proxyCtrl && proxyCtrl->proxy.GetWorld1() != nullptr;
+		}
 
 		// Skyrim heading: 0 = north (+Y), clockwise. forward = (sin h, cos h), right = (cos h, -sin h).
 		RE::NiPoint3 ToLocal(const RE::NiPoint3& a_delta, float a_heading)
@@ -114,6 +136,10 @@ namespace RideAlong
 		{
 			ZeroControllerMotion(a_actor, a_locked);
 			if (a_locked) {
+				auto* cc = a_actor->GetCharController();
+				if (cc && skyrim_cast<RE::bhkCharProxyController*>(cc) && !ControllerInWorld(a_actor)) {
+					return;  // already out of the world
+				}
 				a_actor->DetachCharController();
 			} else {
 				a_actor->MoveHavok(false);  // re-align and reconnect, as on get-up
@@ -246,9 +272,37 @@ namespace RideAlong
 			static void thunk(RE::PlayerCamera* a_this)
 			{
 				func(a_this);
-				if (g_active.load(std::memory_order_acquire) && g_passengerUpdating.load(std::memory_order_acquire) == 0 &&
-					std::this_thread::get_id() == g_mainThread) {
-					PinWhere(true, 0);
+				if (g_active.load(std::memory_order_acquire) && std::this_thread::get_id() == g_mainThread) {
+					if (g_passengerUpdating.load(std::memory_order_acquire) == 0) {
+						PinWhere(true, 0);
+					}
+					if (++g_frame % kWorldCheckEvery == 0) {
+						RelockStrays();
+					}
+				}
+			}
+
+			// Watchdog: something re-added a passenger's controller to the Havok world by a path we
+			// do not hook (3D reset, another mod) - she would shove the horse sideways again.
+			static void RelockStrays()
+			{
+				std::vector<RE::ObjectRefHandle> strays;
+				{
+					std::scoped_lock lock(g_lock);
+					for (const auto& pin : g_pins) {
+						const auto ref = pin.passenger.get();
+						auto*      passenger = AsActor(ref);
+						if (passenger && passenger->Is3DLoaded() && ControllerInWorld(passenger)) {
+							strays.push_back(pin.passenger);
+						}
+					}
+				}
+				for (const auto& handle : strays) {
+					const auto ref = handle.get();
+					if (auto* passenger = AsActor(ref); passenger && IsPinnedPassenger(passenger->GetFormID())) {
+						ApplyLock(passenger, true);
+						LogRelock("watchdog", passenger);
+					}
 				}
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -263,6 +317,21 @@ namespace RideAlong
 				func(a_this, a_forceRec);
 				if (a_this && IsPinnedPassenger(a_this->GetFormID())) {
 					ApplyLock(a_this, true);
+					LogRelock("MoveHavok", a_this);
+				}
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		// 3D (re)load builds a fresh controller in the world (Load3D -> InitHavok): detach again.
+		struct CharacterInitHavok
+		{
+			static void thunk(RE::Character* a_this)
+			{
+				func(a_this);
+				if (a_this && IsPinnedPassenger(a_this->GetFormID())) {
+					SetLockedQueued(a_this, true);  // the new controller may not be finished yet
+					LogRelock("InitHavok", a_this);
 				}
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -292,7 +361,8 @@ namespace RideAlong
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_Character[0] };
 		CharacterUpdate::func = vtbl.write_vfunc(0xAD, CharacterUpdate::thunk);
 		CharacterMoveHavok::func = vtbl.write_vfunc(0x85, CharacterMoveHavok::thunk);
-		logger::info("hooked Character::Update (0xAD) and Character::MoveHavok (0x85)");
+		CharacterInitHavok::func = vtbl.write_vfunc(0x66, CharacterInitHavok::thunk);
+		logger::info("hooked Character::Update (0xAD), MoveHavok (0x85) and InitHavok (0x66)");
 		REL::Relocation<std::uintptr_t> camVtbl{ RE::VTABLE_PlayerCamera[0] };
 		CameraUpdate::func = camVtbl.write_vfunc(0x2, CameraUpdate::thunk);
 		logger::info("hooked PlayerCamera::Update (0x2) for the late pin");
@@ -323,6 +393,10 @@ namespace RideAlong
 		}
 		if (!a_passenger->Is3DLoaded() || !a_horse->Is3DLoaded()) {
 			logger::warn("attach refused: {:08X} or horse {:08X} has no 3D", a_passenger->GetFormID(), a_horse->GetFormID());
+			return false;
+		}
+		if (!SameSpace(a_passenger, a_horse) || a_passenger->GetPosition().GetDistance(a_horse->GetPosition()) > kMaxAttachDistance) {
+			logger::warn("attach refused: {:08X} and horse {:08X} not in the same place", a_passenger->GetFormID(), a_horse->GetFormID());
 			return false;
 		}
 
@@ -410,6 +484,25 @@ namespace RideAlong
 		}
 		g_pins.clear();
 		g_active.store(false, std::memory_order_release);
+	}
+
+	void OnSaving()
+	{
+		std::scoped_lock lock(g_lock);
+		for (auto& pin : g_pins) {
+			const auto passengerRef = pin.passenger.get();
+			const auto horseRef = pin.horse.get();
+			auto*      passenger = AsActor(passengerRef);
+			auto*      horse = AsActor(horseRef);
+			if (!passenger || !horse || !SameSpace(passenger, horse)) {
+				continue;
+			}
+			// 110 units to the horse's right, on the horse's ground level (as the script's dismount)
+			const float h = horse->GetAngleZ();
+			const auto  spot = ToWorld(horse->GetPosition(), h, { kSaveSideOffset, 0.0f, 0.0f });
+			passenger->SetPosition(spot, true);
+			logger::info("saving: {} ({:08X}) stored beside horse {:08X}", passenger->GetName(), pin.passengerID, pin.horseID);
+		}
 	}
 
 	void OnGameLoaded()
