@@ -107,7 +107,7 @@ event OnUpdate()
     endif
     if rideDom && rideDom.IsInCombat()
         Log(rideDom.GetDisplayName() + " is fighting - off the horse")
-        Release()
+        Release(true)
         return
     endif
     bindra_Native.SetOffset(rideDom, SeatForward(), SeatUp()) ;settings may have changed
@@ -178,6 +178,7 @@ function Board()
                 rideHorse = horse
                 seated = true
                 RegisterForSingleUpdate(CHECK_INTERVAL)
+                BoardSkyrimNetEvent(dom)
             else
                 Unseat(dom)
             endif
@@ -266,7 +267,7 @@ function Unseat(Actor dom)
     dom.EvaluatePackage()
 endfunction
 
-function Release()
+function Release(bool toFight = false)
     if !seated
         return
     endif
@@ -286,6 +287,24 @@ function Release()
         dom.EvaluatePackage()
     endif
     Log(dom.GetDisplayName() + " off the horse")
+    ;one SkyrimNet event per boarding and per getting off, never while riding
+    string msg = dom.GetDisplayName() + " gets down from " + PlayerRef.GetDisplayName() + "'s horse"
+    if toFight
+        msg += " to fight"
+    endif
+    bindc_Util.WriteSkyrimNetEvent(msg + ".", dom, PlayerRef)
+endfunction
+
+;face down: Binding sends its own event about the rider hanging beneath the horse
+function BoardSkyrimNetEvent(Actor dom)
+    string sub = PlayerRef.GetDisplayName()
+    string msg
+    if rideFaceDown
+        msg = dom.GetDisplayName() + " climbs into the saddle of " + sub + "'s horse and takes the reins."
+    else
+        msg = dom.GetDisplayName() + " climbs up behind " + sub + " and rides along on " + sub + "'s horse."
+    endif
+    bindc_Util.WriteSkyrimNetEvent(msg, dom, PlayerRef)
 endfunction
 
 float function SeatForward()
