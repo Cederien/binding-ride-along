@@ -6,7 +6,8 @@ dom on the horse; the OAR submod BindingRideAlong/Passenger (bindra_PassengerFac
 driver idle the dom plays into the horse rider idle.
 Settings (StorageUtil, global): bindra_enabled (1), bindra_facedown_fwd / _up (seat in the saddle),
 bindra_behind_fwd / _up (seat behind the player), bindra_dismount_on_load (1: a save made while
-riding loads with the player dismounted).}
+riding loads with the player dismounted), bindra_fade (1: black screen while the dom gets on and
+during that dismount), bindra_fade_gear_wait (8.0: longest wait in black for Binding's face-down gear).}
 
 Actor property PlayerRef auto
 Faction property bindra_PassengerFaction auto
@@ -25,7 +26,11 @@ Actor rideHorse
 bool seated
 bool busy
 bool rideFaceDown
-bool pendingDismount
+float loadingSince
+ImageSpaceModifier fadeHoldImod  ;vanilla FadeToBlackHoldImod / FadeToBlackBackImod
+
+ImageSpaceModifier fadeBackImod
+bool faded
 
 event OnInit()
     Setup()
@@ -44,21 +49,38 @@ function Setup()
     UnregisterForAnimationEvent(PlayerRef, "tailHorseDismount")
     RegisterForAnimationEvent(PlayerRef, "tailHorseMount")
     RegisterForAnimationEvent(PlayerRef, "tailHorseDismount")
-    Log("setup - dll " + bindra_Native.GetVersion() + ", seated " + seated + ", mounted " + PlayerRef.IsOnMount())
-    if seated
-        Release() ;the pin is not kept in the save: the dom starts on foot beside the horse
+    ;setup runs more than once per load (dll + alias); the first one does the work. A real-time
+    ;stamp, not a bool: a flag caught in a save would block every later load
+    float now = Utility.GetCurrentRealTime()
+    if loadingSince > 0.0 && now >= loadingSince && now - loadingSince < 20.0
+        return
     endif
+    loadingSince = now
+    faded = false ;a fade is not kept in a save
+    Log("setup - dll " + bindra_Native.GetVersion() + ", seated " + seated + ", mounted " + PlayerRef.IsOnMount())
     if PlayerRef.IsOnMount() && StorageUtil.GetIntValue(none, "bindra_dismount_on_load", 1) == 1
         ;a save made in the saddle loads with broken rider/horse physics (vanilla bug: you slide or
         ;fly off; the fix mods only soften it) - start on foot, mounting again rides normally
-        if PlayerRef.Dismount()
-            Log("loaded while mounted - player dismounted")
-        else
-            Log("loaded while mounted - dismount refused, retrying")
-            pendingDismount = true
-            RegisterForSingleUpdate(1.0)
+        bool fading = FadeEnabled()
+        if fading
+            FadeHoldNow()
         endif
+        Release() ;the pin is not kept in the save: the dom starts on foot beside the horse
+        int tries = 0
+        while PlayerRef.IsOnMount() && tries < 10
+            PlayerRef.Dismount()
+            Utility.Wait(0.5)
+            tries += 1
+        endwhile
+        Log("loaded while mounted - player dismounted: " + !PlayerRef.IsOnMount() + " (" + tries + " tries)")
+        if fading
+            Utility.Wait(1.0)
+            FadeIn()
+        endif
+    elseif seated
+        Release()
     endif
+    loadingSince = 0.0
 endfunction
 
 event OnAnimationEvent(ObjectReference akSource, string asEventName)
@@ -75,15 +97,6 @@ endevent
 ;while riding: catch a ride that ended without a dismount event (thrown off, killed) and a dom
 ;that has to fight
 event OnUpdate()
-    if pendingDismount
-        pendingDismount = false
-        if PlayerRef.IsOnMount()
-            Log("dismount retry: " + PlayerRef.Dismount())
-        endif
-        if !seated
-            return
-        endif
-    endif
     if !seated
         return
     endif
@@ -130,6 +143,15 @@ function Board()
     endif
     busy = true
 
+    Actor dom = StorageUtil.GetFormValue(none, "bindc_dom") as Actor
+    bool boarding = CanBoard(dom)
+    ;Binding's face-down rule changes gear and pose on the same mount: hide that as well
+    bool faceDownGear = PlayerRef.IsInFaction(BindingRideFaceDownFaction)
+    bool fading = (boarding || faceDownGear) && FadeEnabled()
+    if fading
+        FadeHoldNow() ;black at once: a slow fade still showed the mount and the seat change (tested 12-11)
+    endif
+
     ;tailHorseMount fires when the mount starts - wait for it to finish
     Actor horse = none
     int i = 0
@@ -143,30 +165,75 @@ function Board()
         i += 1
     endwhile
 
-    Actor dom = StorageUtil.GetFormValue(none, "bindc_dom") as Actor
-    if !horse || !CanBoard(dom)
-        busy = false
-        return
-    endif
-    if !horse.Is3DLoaded()
+    if horse && boarding && !horse.Is3DLoaded()
         Log("horse " + horse + " not loaded - " + dom.GetDisplayName() + " stays on foot")
-        busy = false
-        return
+        boarding = false
     endif
-
-    ;hold the horse still while the dom gets on
-    Game.DisablePlayerControls(true, false, false, false, false, false, false, false)
-    if Seat(dom, horse)
-        rideDom = dom
-        rideHorse = horse
-        seated = true
-        RegisterForSingleUpdate(CHECK_INTERVAL)
-    else
-        Unseat(dom)
+    if horse && (boarding || fading)
+        ;hold the horse still while the dom gets on (and while the screen is black)
+        Game.DisablePlayerControls(true, false, false, false, false, false, false, false)
+        if boarding
+            if Seat(dom, horse)
+                rideDom = dom
+                rideHorse = horse
+                seated = true
+                RegisterForSingleUpdate(CHECK_INTERVAL)
+            else
+                Unseat(dom)
+            endif
+        endif
+        if fading && faceDownGear
+            ;the gear flag comes last, so the seat had seconds to settle: no extra hold (user 12-11: shorter black)
+            WaitForFaceDownGear()
+            Utility.Wait(0.2)
+        else
+            Utility.Wait(1.0)
+        endif
+        Game.EnablePlayerControls(true, false, false, false, false, false, false, false)
     endif
-    Utility.Wait(1.0)
-    Game.EnablePlayerControls(true, false, false, false, false, false, false, false)
+    if fading
+        FadeIn()
+    endif
     busy = false
+endfunction
+
+;Binding (bindc_Rules) sets this once the riding outfit, ropes and horse frame are on
+function WaitForFaceDownGear()
+    float limit = StorageUtil.GetFloatValue(none, "bindra_fade_gear_wait", 8.0)
+    float waited = 0.0
+    while waited < limit && StorageUtil.GetIntValue(PlayerRef, "bindc_ride_facedown_gear", 0) == 0
+        Utility.Wait(0.1)
+        waited += 0.1
+    endwhile
+    if StorageUtil.GetIntValue(PlayerRef, "bindc_ride_facedown_gear", 0) == 0
+        Log("face-down gear not reported on after " + limit + "s - fading in anyway")
+    endif
+endfunction
+
+;--- fade to black (vanilla image space modifiers; bindra_fade = 0 turns it off)
+
+bool function FadeEnabled()
+    if StorageUtil.GetIntValue(none, "bindra_fade", 1) == 0
+        return false
+    endif
+    if !fadeHoldImod
+        fadeHoldImod = Game.GetFormFromFile(0x0F756E, "Skyrim.esm") as ImageSpaceModifier
+        fadeBackImod = Game.GetFormFromFile(0x0F756F, "Skyrim.esm") as ImageSpaceModifier
+    endif
+    return fadeHoldImod && fadeBackImod
+endfunction
+
+;black at once, until FadeIn
+function FadeHoldNow()
+    fadeHoldImod.Apply()
+    faded = true
+endfunction
+
+function FadeIn()
+    if faded
+        faded = false
+        fadeHoldImod.PopTo(fadeBackImod)
+    endif
 endfunction
 
 bool function Seat(Actor dom, Actor horse)
