@@ -1,0 +1,15 @@
+{
+    "name": "Riding Rule: Face Down",
+    "description": "Binding external rule from Ride Along. While the rule is in force the player is in bindra_FaceDownFaction; every rider locomotion, idle, turn, jump, stagger and swim clip (horse_rider and horse_rider/Patch MC_1HM) becomes the Riding Styles 2 set 0 face-down pose. Mount, dismount and the weapon/equip/bow/crossbow rider clips stay vanilla.",
+    "priority": 1900030002,
+    "conditions": [
+        {
+            "condition": "IsInFaction",
+            "requiredVersion": "1.0.0.0",
+            "Faction": {
+                "pluginName": "BindingRideAlong.esp",
+                "formID": "802"
+            }
+        }
+    ]
+}

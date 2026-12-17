@@ -1,17 +1,17 @@
 Scriptname bindra_Main extends Quest
 {Binding addon "Ride Along": the dom rides on the player's horse.
-While Binding's face-down riding rule is in force the dom sits in the saddle and the player, hanging
+While the face-down riding rule (bindra_FaceDown, this addon) is in force the dom sits in the saddle and the player, hanging
 face down beneath, steers; otherwise the dom sits behind the player. BindingRideAlong.dll keeps the
 dom on the horse; the OAR submod BindingRideAlong/Passenger (bindra_PassengerFaction) turns the cart
 driver idle the dom plays into the horse rider idle.
 Settings (StorageUtil, global): bindra_enabled (1), bindra_facedown_fwd / _up (seat in the saddle),
 bindra_behind_fwd / _up (seat behind the player), bindra_dismount_on_load (1: a save made while
 riding loads with the player dismounted), bindra_fade (1: black screen while the dom gets on and
-during that dismount), bindra_fade_gear_wait (8.0: longest wait in black for Binding's face-down gear).}
+during that dismount), bindra_fade_gear_wait (8.0: longest wait in black for the face-down gear).}
 
 Actor property PlayerRef auto
 Faction property bindra_PassengerFaction auto
-Faction property BindingRideFaceDownFaction auto ;BindingUpdated.esm 03B03D
+Faction property FaceDownFaction auto ;BindingRideAlong.esp 000802 bindra_FaceDownFaction
 Package property BindingDoNothing auto ;BindingUpdated.esm 000891 bindc_PackageDoNothing
 
 float property RANGE = 2048.0 autoReadOnly
@@ -145,8 +145,8 @@ function Board()
 
     Actor dom = StorageUtil.GetFormValue(none, "bindc_dom") as Actor
     bool boarding = CanBoard(dom)
-    ;Binding's face-down rule changes gear and pose on the same mount: hide that as well
-    bool faceDownGear = PlayerRef.IsInFaction(BindingRideFaceDownFaction)
+    ;the face-down rule changes gear and pose on the same mount: hide that as well
+    bool faceDownGear = PlayerRef.IsInFaction(FaceDownFaction)
     bool fading = (boarding || faceDownGear) && FadeEnabled()
     if fading
         FadeHoldNow() ;black at once: a slow fade still showed the mount and the seat change (tested 12-11)
@@ -198,15 +198,15 @@ function Board()
     busy = false
 endfunction
 
-;Binding (bindc_Rules) sets this once the riding outfit, ropes and horse frame are on
+;bindra_FaceDown sets this once the ropes and horse frame are on (after Binding's riding outfit)
 function WaitForFaceDownGear()
     float limit = StorageUtil.GetFloatValue(none, "bindra_fade_gear_wait", 8.0)
     float waited = 0.0
-    while waited < limit && StorageUtil.GetIntValue(PlayerRef, "bindc_ride_facedown_gear", 0) == 0
+    while waited < limit && StorageUtil.GetIntValue(PlayerRef, "bindra_facedown_gear", 0) == 0
         Utility.Wait(0.1)
         waited += 0.1
     endwhile
-    if StorageUtil.GetIntValue(PlayerRef, "bindc_ride_facedown_gear", 0) == 0
+    if StorageUtil.GetIntValue(PlayerRef, "bindra_facedown_gear", 0) == 0
         Log("face-down gear not reported on after " + limit + "s - fading in anyway")
     endif
 endfunction
@@ -238,7 +238,7 @@ function FadeIn()
 endfunction
 
 bool function Seat(Actor dom, Actor horse)
-    rideFaceDown = PlayerRef.IsInFaction(BindingRideFaceDownFaction)
+    rideFaceDown = PlayerRef.IsInFaction(FaceDownFaction)
     if !dom.IsInFaction(bindra_PassengerFaction)
         dom.SetFactionRank(bindra_PassengerFaction, 0)
     endif
@@ -295,7 +295,7 @@ function Release(bool toFight = false)
     bindc_Util.WriteSkyrimNetEvent(msg + ".", dom, PlayerRef)
 endfunction
 
-;face down: Binding sends its own event about the rider hanging beneath the horse
+;face down: bindra_FaceDown sends its own event about the rider hanging beneath the horse
 function BoardSkyrimNetEvent(Actor dom)
     string sub = PlayerRef.GetDisplayName()
     string msg

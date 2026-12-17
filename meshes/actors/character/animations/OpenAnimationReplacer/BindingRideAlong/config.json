@@ -1,5 +1,5 @@
 {
     "name": "Binding - Ride Along",
     "author": "Cederien",
-    "description": "Binding addon: the dom rides along on the player's horse (BindingRideAlong.dll keeps the dom on the horse)."
+    "description": "Binding addon: the dom rides along on the player's horse (BindingRideAlong.dll keeps the dom on the horse), and the external Binding rule Riding Rule: Face Down (face-down pose from Riding Styles 2, open permissions)."
 }

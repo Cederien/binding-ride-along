@@ -7,4 +7,6 @@ New-Item -ItemType Directory -Force "$Mod\SKSE\Plugins", "$Mod\Scripts", "$Mod\S
 Copy-Item "$r\build\release\BindingRideAlong.dll" "$Mod\SKSE\Plugins\" -Force
 Copy-Item "$r\Scripts\*.pex" "$Mod\Scripts\" -Force
 Copy-Item "$r\Source\Scripts\*.psc" "$Mod\Source\Scripts\" -Force
+Copy-Item "$r\BindingRideAlong.esp" "$Mod\" -Force
+Copy-Item "$r\meshes" "$Mod\" -Recurse -Force
 Get-ChildItem "$Mod\SKSE\Plugins", "$Mod\Scripts" -File | ForEach-Object { "{0}  {1}" -f $_.LastWriteTime, $_.Name }
